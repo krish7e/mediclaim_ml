@@ -1050,6 +1050,51 @@ def format_shap_for_explainer_llm(
 format_shap_for_llm = format_shap_for_explainer_llm
 
 
+# ---------------------------------------------------------------------------
+# Split-conformal abstention helper
+# ---------------------------------------------------------------------------
+class SplitConformalAbstainer:
+    """Binary split-conformal prediction set wrapper for AMBER abstention.
+
+    Produces prediction sets ``{0}``, ``{1}``, or ``{0, 1}`` (ambiguous ->
+    escalate to ``AMBER_CODER_QUEUE``) at target coverage ``1 - alpha``.
+    """
+
+    def __init__(self, alpha: float = 0.10) -> None:
+        if not 0.0 < float(alpha) < 1.0:
+            raise ValueError("alpha must be strictly between 0 and 1.")
+        self.alpha = float(alpha)
+        self.q_hat_: float | None = None
+
+    def fit(self, y_cal: Sequence[Any] | np.ndarray, p_cal: Sequence[float] | np.ndarray) -> "SplitConformalAbstainer":
+        y = np.asarray(y_cal, dtype="int64").reshape(-1)
+        p = np.clip(np.asarray(p_cal, dtype="float64").reshape(-1), 0.0, 1.0)
+        if y.size == 0 or y.size != p.size:
+            raise ValueError("y_cal and p_cal must be non-empty and equally sized.")
+        # Nonconformity score = 1 - p(true_class)
+        scores = np.where(y == 1, 1.0 - p, p)
+        n = scores.size
+        level = min(1.0, math.ceil((n + 1) * (1.0 - self.alpha)) / n)
+        self.q_hat_ = float(np.quantile(scores, level, method="higher"))
+        return self
+
+    def predict_set(self, prob_positive: float) -> set[int]:
+        if self.q_hat_ is None:
+            raise RuntimeError("SplitConformalAbstainer must be fitted before predict_set.")
+        p = float(np.clip(float(prob_positive), 0.0, 1.0))
+        labels: set[int] = set()
+        if (1.0 - p) <= self.q_hat_:
+            labels.add(1)
+        if p <= self.q_hat_:
+            labels.add(0)
+        return labels
+
+    def should_abstain_to_amber(self, prob_positive: float) -> bool:
+        """Return True when the conformal prediction set is ``{0, 1}`` (or empty)."""
+        pred_set = self.predict_set(prob_positive)
+        return len(pred_set) != 1
+
+
 __all__ = [
     "CALIBRATOR_FILENAME",
     "DEFAULT_CALIBRATION_METHOD",
@@ -1057,6 +1102,7 @@ __all__ = [
     "ISOTONIC_MIN_CALIBRATION_ROWS",
     "VALID_CALIBRATION_METHODS",
     "RiskExplainer",
+    "SplitConformalAbstainer",
     "calibrate_and_save",
     "compute_ece",
     "format_shap_for_explainer_llm",

@@ -1,0 +1,19 @@
+# Production optional extras for MediClaim ML.
+# Keep lightweight CPU demo mode separate in requirements.txt.
+
+# Real layout-aware perception (Stage 1)
+docling>=2.0.0
+
+# Neural dense + sparse retrieval & cross-encoder reranking (Stage 2)
+FlagEmbedding>=1.2.10
+sentence-transformers>=3.0.0
+torch>=2.2.0
+
+# PostgreSQL driver for DATABASE_URL persistence (Stage 9)
+psycopg[binary]>=3.1.0
+
+# Cryptographic Ed25519 ledger signing
+cryptography>=42.0.0
+
+# Optional glass-box GAM challenger
+interpret>=0.6.0

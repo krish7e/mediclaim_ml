@@ -1056,10 +1056,92 @@ def evaluate_retrieval(
     }
 
 
+# ---------------------------------------------------------------------------
+# Cross-encoder reranker for policy exclusions / sub-limits / waiting periods
+# ---------------------------------------------------------------------------
+DEFAULT_RERANKER_MODEL = "BAAI/bge-reranker-v2-m3"
+DEFAULT_RERANK_CANDIDATE_K = 20
+_EXCLUSION_KEYWORDS = (
+    "exclusion",
+    "excluded",
+    "sub-limit",
+    "sublimit",
+    "waiting period",
+    "not covered",
+    "co-pay",
+    "copay",
+    "deductible",
+    "pre-existing",
+)
+
+
+def _load_cross_encoder(model_name: str = DEFAULT_RERANKER_MODEL) -> Any:
+    try:
+        from sentence_transformers import CrossEncoder  # type: ignore[import-not-found]
+    except Exception as exc:
+        raise RetrievalError(
+            "Cross-encoder reranking requires 'sentence-transformers' (see requirements-prod.txt)."
+        ) from exc
+    return CrossEncoder(model_name)
+
+
+def rerank_policy_hits(
+    query: str,
+    hits: Sequence[PolicyHit],
+    *,
+    top_n: int = DEFAULT_TOP_K,
+    candidate_k: int = DEFAULT_RERANK_CANDIDATE_K,
+    model_name: str = DEFAULT_RERANKER_MODEL,
+    reranker: Any | None = None,
+    use_neural: bool | None = None,
+) -> list[PolicyHit]:
+    """Rerank top-20 policy hits prioritizing exclusions, sub-limits & waiting periods.
+
+    When ``use_neural=True`` (or ``MEDICLAIM_ENABLE_NEURAL_RETRIEVAL=true``) and
+    no ``reranker`` is injected, loads a CrossEncoder and fails loudly if
+    unavailable. Otherwise applies a deterministic lexical exclusion-clause boost
+    so CPU demo mode stays dependency-free.
+    """
+
+    candidates = list(hits)[: max(1, int(candidate_k))]
+    if not candidates:
+        return []
+
+    if use_neural is None:
+        use_neural = os.getenv("MEDICLAIM_ENABLE_NEURAL_RETRIEVAL", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+
+    if reranker is not None or use_neural:
+        active = reranker if reranker is not None else _load_cross_encoder(model_name)
+        pairs = [(query, hit.text) for hit in candidates]
+        scores = active.predict(pairs)
+        ranked = sorted(
+            zip(candidates, scores),
+            key=lambda item: float(item[1]),
+            reverse=True,
+        )
+        return [hit for hit, _ in ranked[: max(1, int(top_n))]]
+
+    # Lightweight CPU fallback: boost exclusion / sub-limit / waiting-period clauses
+    def _lexical_priority(hit: PolicyHit) -> float:
+        text_lower = hit.text.lower()
+        keyword_hits = sum(1 for kw in _EXCLUSION_KEYWORDS if kw in text_lower)
+        return float(hit.rrf_score) + 0.05 * keyword_hits
+
+    ranked_hits = sorted(candidates, key=_lexical_priority, reverse=True)
+    return ranked_hits[: max(1, int(top_n))]
+
+
 __all__ = [
     "DEFAULT_BATCH_SIZE",
     "DEFAULT_MAX_LENGTH",
     "DEFAULT_MODEL_NAME",
+    "DEFAULT_RERANKER_MODEL",
+    "DEFAULT_RERANK_CANDIDATE_K",
     "DEFAULT_RRF_K",
     "DEFAULT_TOP_K",
     "ELASTICSEARCH_DEFAULT_DENSE_DIM",
@@ -1075,4 +1157,5 @@ __all__ = [
     "RetrievalError",
     "evaluate_retrieval",
     "reciprocal_rank_fusion",
+    "rerank_policy_hits",
 ]

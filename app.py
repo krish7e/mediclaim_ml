@@ -50,6 +50,7 @@ from mediclaim_ml.embeddings import (
     PolicyRetriever,
 )
 from mediclaim_ml.features import apply_encoding_state
+from mediclaim_ml.persistence import ClaimRepository, build_repository, redact_phi_text
 from mediclaim_ml.ingest import (
     DocumentExtractionError,
     extract_chunks_with_provenance,
@@ -562,19 +563,27 @@ _CACHED_RETRIEVER_MODE: str | None = None
 
 
 def _get_policy_retriever() -> PolicyRetriever:
-    """Return a cached singleton retriever without slowing CPU startup."""
+    """Return a cached singleton retriever.
+
+    When ``MEDICLAIM_ENABLE_NEURAL_RETRIEVAL=true``, fail loudly if
+    ``FlagEmbedding`` is not installed rather than silently falling back.
+    """
 
     global _CACHED_RETRIEVER, _CACHED_RETRIEVER_MODE
-    use_neural = (
+    neural_requested = (
         os.getenv("MEDICLAIM_ENABLE_NEURAL_RETRIEVAL", "").strip().lower()
         in {"1", "true", "yes", "on"}
-        and importlib.util.find_spec("FlagEmbedding") is not None
     )
-    desired_mode = "hybrid" if use_neural else "lexical"
+    if neural_requested and importlib.util.find_spec("FlagEmbedding") is None:
+        raise RuntimeError(
+            "MEDICLAIM_ENABLE_NEURAL_RETRIEVAL=true requires 'FlagEmbedding' "
+            "(install requirements-prod.txt)."
+        )
+    desired_mode = "hybrid" if neural_requested else "lexical"
     if _CACHED_RETRIEVER is None or _CACHED_RETRIEVER_MODE != desired_mode:
         _CACHED_RETRIEVER = (
             LocalHybridPolicyRetriever()
-            if use_neural
+            if neural_requested
             else LocalLexicalFallbackRetriever()
         )
         _CACHED_RETRIEVER_MODE = desired_mode
@@ -1026,8 +1035,10 @@ def create_app(
         resolved_db_path = _resolve_db_path(explicit_db_path, resolved_artifact_dir)
         store = PrototypeClaimStore(resolved_db_path)
         store.initialize()
+        repo = build_repository(resolved_db_path)
         app.state.runtime = runtime
         app.state.store = store
+        app.state.repo = repo
         app.state.ready = True
         app.state.prototype_store_notice = PROTOTYPE_STORE_NOTICE
         logger.info(
@@ -1056,6 +1067,42 @@ def create_app(
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["Content-Type", "Authorization", "Accept"],
     )
+
+    @app.middleware("http")
+    async def _prod_auth_rbac_guard(request: Request, call_next: Any) -> Any:
+        # Active ONLY when ENV=production; local CPU demo mode stays unrestricted.
+        if os.getenv("ENV", "").strip().lower() != "production":
+            return await call_next(request)
+        if request.url.path == "/health" or request.method == "OPTIONS":
+            return await call_next(request)
+
+        from fastapi.responses import JSONResponse
+
+        auth_header = request.headers.get("Authorization", "")
+        if not auth_header.startswith("Bearer "):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Missing Bearer token in production mode."},
+            )
+        token = auth_header.removeprefix("Bearer ").strip()
+        is_review = request.url.path.endswith("/review")
+        expected = (
+            os.getenv("MEDICLAIM_REVIEWER_TOKEN")
+            if is_review and os.getenv("MEDICLAIM_REVIEWER_TOKEN")
+            else os.getenv("MEDICLAIM_API_TOKEN", "")
+        )
+        if not expected or token != expected:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Insufficient role/credentials for this endpoint."},
+            )
+        return await call_next(request)
+
+    def _repo(request: Request) -> ClaimRepository:
+        repo = getattr(request.app.state, "repo", None)
+        if repo is None:
+            raise HTTPException(status_code=503, detail="Claim repository is not initialized.")
+        return repo
 
     def _runtime(request: Request) -> RuntimeArtifacts:
         runtime = getattr(request.app.state, "runtime", None)
@@ -1225,6 +1272,36 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     # ------------------------------------------------------------------
+    # Paginated claim read endpoints (metadata-first, no raw PHI dumps)
+    # ------------------------------------------------------------------
+    @app.get("/claims")
+    def list_claims(
+        request: Request,
+        limit: int = 20,
+        offset: int = 0,
+        hitl_lane: str | None = None,
+        claim_status: str | None = None,
+    ) -> dict[str, Any]:
+        repo = _repo(request)
+        return repo.list_claims(
+            limit=limit,
+            offset=offset,
+            hitl_lane=hitl_lane,
+            claim_status=claim_status,
+        )
+
+    @app.get("/claims/{claim_id}")
+    def get_claim(claim_id: str, request: Request) -> dict[str, Any]:
+        repo = _repo(request)
+        summary = repo.get_claim_summary(claim_id)
+        if summary is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Claim {redact_phi_text(claim_id)!r} was not found.",
+            )
+        return summary
+
+    # ------------------------------------------------------------------
     # Human review + override telemetry
     # ------------------------------------------------------------------
     @app.post("/claims/{claim_id}/review")
@@ -1387,6 +1464,20 @@ def create_app(
     ) -> dict[str, Any]:
         runtime = _runtime(request)
         store = _store(request)
+        if os.getenv("MEDICLAIM_REQUIRE_DPDP_CONSENT", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }:
+            subject_id = str(payload.get("patient_id") or payload.get("subject_id") or "")
+            if not subject_id or not _repo(request).has_valid_consent(
+                subject_id=subject_id, purpose="claim_chat_explanation"
+            ):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Active DPDP consent is required for external explanation calls.",
+                )
         claim_id = payload.get("claim_id")
         if claim_id is not None:
             claim_id = str(claim_id)

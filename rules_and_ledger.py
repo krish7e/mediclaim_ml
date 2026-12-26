@@ -436,8 +436,85 @@ def append_ledger_entry(
     return entry
 
 
-def verify_chain(chain: Sequence[LedgerEntry | Mapping[str, Any]]) -> bool:
-    """Verify genesis/linkage and recomputed SHA-256 digests for every entry."""
+# ---------------------------------------------------------------------------
+# Ed25519 / KMS Cryptographic Ledger Signer
+# ---------------------------------------------------------------------------
+class LedgerSigner:
+    """KMS-compatible signing interface for audit ledger entries."""
+
+    def sign(self, digest_hex: str) -> str:  # pragma: no cover - interface
+        raise NotImplementedError
+
+    def verify(self, digest_hex: str, signature_hex: str) -> bool:  # pragma: no cover
+        raise NotImplementedError
+
+
+class Ed25519LedgerSigner(LedgerSigner):
+    """Real Ed25519 signer backed by ``cryptography``."""
+
+    def __init__(self, private_key: Any | None = None) -> None:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+        )
+
+        self._private_key = private_key or Ed25519PrivateKey.generate()
+        self.public_key = self._private_key.public_key()
+
+    def sign(self, digest_hex: str) -> str:
+        sig = self._private_key.sign(digest_hex.encode("utf-8"))
+        return sig.hex()
+
+    def verify(self, digest_hex: str, signature_hex: str) -> bool:
+        try:
+            self.public_key.verify(
+                bytes.fromhex(signature_hex),
+                digest_hex.encode("utf-8"),
+            )
+            return True
+        except Exception:
+            return False
+
+
+class KmsLedgerSignerScaffold(LedgerSigner):
+    """Scaffold for AWS KMS / GCP Cloud KMS / Vault Transit asymmetric signing."""
+
+    def __init__(self, key_id: str) -> None:
+        self.key_id = key_id
+
+    def sign(self, digest_hex: str) -> str:
+        raise NotImplementedError(
+            f"Configure a real KMS client for key_id={self.key_id!r} to sign digests."
+        )
+
+    def verify(self, digest_hex: str, signature_hex: str) -> bool:
+        raise NotImplementedError(
+            f"Configure a real KMS client for key_id={self.key_id!r} to verify signatures."
+        )
+
+
+def verify_entry_signature(
+    digest_hex: str,
+    signature_hex: str,
+    public_key: Any,
+) -> bool:
+    """Verify a hex-encoded Ed25519 signature over ``digest_hex``."""
+    try:
+        public_key.verify(
+            bytes.fromhex(signature_hex),
+            digest_hex.encode("utf-8"),
+        )
+        return True
+    except Exception:
+        return False
+
+
+def verify_chain(
+    chain: Sequence[LedgerEntry | Mapping[str, Any]],
+    *,
+    public_key: Any | None = None,
+    require_signatures: bool = False,
+) -> bool:
+    """Verify genesis/linkage, SHA-256 digests, and optional Ed25519 signatures."""
 
     if chain is None:
         return False
@@ -455,12 +532,14 @@ def verify_chain(chain: Sequence[LedgerEntry | Mapping[str, Any]]) -> bool:
                 ts = entry["ts"]
                 payload = entry["payload"]
                 entry_hash = entry["entry_hash"]
+                signature = entry.get("signature")
             else:
                 prev_hash = entry.prev_hash
                 stage = entry.stage
                 ts = entry.ts
                 payload = entry.payload
                 entry_hash = entry.entry_hash
+                signature = getattr(entry, "signature", None)
         except Exception:
             return False
 
@@ -474,8 +553,37 @@ def verify_chain(chain: Sequence[LedgerEntry | Mapping[str, Any]]) -> bool:
             return False
         if not hmac.compare_digest(entry_hash, recomputed):
             return False
+
+        if require_signatures or (public_key is not None and signature is not None):
+            if public_key is None or not isinstance(signature, str) or not signature:
+                return False
+            if not verify_entry_signature(entry_hash, signature, public_key):
+                return False
         expected_prev_hash = entry_hash
     return True
+
+
+def validate_fhir_claim_response(resource: Mapping[str, Any]) -> tuple[bool, list[str]]:
+    """Structural validation for NHCX FHIR R4 ``ClaimResponse`` required fields."""
+    errors: list[str] = []
+    if not isinstance(resource, Mapping):
+        return False, ["ClaimResponse must be a JSON object/mapping."]
+    if resource.get("resourceType") != "ClaimResponse":
+        errors.append("resourceType must be 'ClaimResponse'.")
+    for field in ("status", "type", "use", "patient", "created", "insurer", "outcome"):
+        val = resource.get(field)
+        if val is None or val == "" or val == {} or val == []:
+            errors.append(f"Missing required FHIR R4 ClaimResponse field: {field}.")
+    outcome = resource.get("outcome")
+    if outcome is not None and outcome not in {"queued", "complete", "error", "partial"}:
+        errors.append(f"Invalid FHIR R4 outcome value: {outcome!r}.")
+    patient = resource.get("patient")
+    if isinstance(patient, Mapping) and not patient.get("reference"):
+        errors.append("patient.reference is required.")
+    insurer = resource.get("insurer")
+    if isinstance(insurer, Mapping) and not insurer.get("reference"):
+        errors.append("insurer.reference is required.")
+    return (len(errors) == 0), errors
 
 
 # ---------------------------------------------------------------------------
@@ -619,9 +727,12 @@ verify_ledger_chain = verify_chain
 
 __all__ = [
     "DETERMINISTIC_RULES_VERSION",
+    "Ed25519LedgerSigner",
     "FHIR_DRAFT_NOTE",
     "GENESIS_HASH",
     "GENESIS_PREV_HASH",
+    "KmsLedgerSignerScaffold",
+    "LedgerSigner",
     "RULESET_VERSION",
     "RULES_VERSION",
     "append_ledger_entry",
@@ -630,7 +741,9 @@ __all__ = [
     "compute_entry_hash",
     "route_hitl_lane",
     "run_deterministic_rules",
+    "validate_fhir_claim_response",
     "verify_chain",
     "verify_citations",
+    "verify_entry_signature",
     "verify_ledger_chain",
 ]

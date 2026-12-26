@@ -27,6 +27,7 @@ import hashlib
 import io
 import logging
 import math
+import os
 import re
 import unicodedata
 from collections import defaultdict
@@ -1272,6 +1273,17 @@ def ingest_document(
 
     if fallback is not None:
         allow_fallback = bool(fallback)
+
+    # Feature flag: fail loudly when MEDICLAIM_ENABLE_DOCLING=true instead of silently falling back.
+    require_docling = os.getenv("MEDICLAIM_ENABLE_DOCLING", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    if require_docling:
+        use_docling = True
+        allow_fallback = False
 
     path = _validate_source(source)
     prefix = _resolve_doc_prefix(path, doc_prefix)

@@ -12,6 +12,8 @@ venv/
 artifacts/*.joblib
 artifacts/*.sqlite3
 artifacts/*.sqlite3-*
+experiments/*.sqlite3
+experiments/*.sqlite3-*
 
 # Environment & secrets
 .env
