@@ -1,0 +1,133 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #ffffff;
+  --bg-soft: #f3f5f4;
+  --lime-primary: #a8f641;
+  --lime-soft: #e4fca6;
+  --lime-track: #ecf4d0;
+  --charcoal: #222523;
+  --charcoal-muted: #525754;
+  --border-subtle: #e2e6e3;
+
+  --amber-bg: #fef3c7;
+  --amber-text: #92400e;
+  --amber-accent: #d97706;
+
+  --red-bg: #fee2e2;
+  --red-text: #991b1b;
+  --red-accent: #dc2626;
+}
+
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-soft: var(--bg-soft);
+  --color-lime-primary: var(--lime-primary);
+  --color-lime-soft: var(--lime-soft);
+  --color-lime-track: var(--lime-track);
+  --color-charcoal: var(--charcoal);
+  --color-charcoal-muted: var(--charcoal-muted);
+  --color-border-subtle: var(--border-subtle);
+
+  --color-amber-bg: var(--amber-bg);
+  --color-amber-text: var(--amber-text);
+  --color-amber-accent: var(--amber-accent);
+
+  --color-red-bg: var(--red-bg);
+  --color-red-text: var(--red-text);
+  --color-red-accent: var(--red-accent);
+
+  --font-sans: var(--font-plus-jakarta), "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  background-color: var(--bg-canvas);
+  color: var(--charcoal);
+  overflow-x: hidden;
+}
+
+/* Soft mint-lime wash strictly for the Dashboard Hero header */
+.hero-wash {
+  background: radial-gradient(
+      70% 100% at 18% 0%,
+      #d6fb8e 0%,
+      #e4fca6 32%,
+      #f2fde0 66%,
+      #ffffff 100%
+    ),
+    linear-gradient(180deg, #e4fca6 0%, #ffffff 100%);
+}
+
+/* Diagonal 45-degree lime stripes matching the reference gauge */
+.striped-lime-fill {
+  background-color: #a8f641;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #a8f641 0px,
+    #a8f641 6px,
+    #8ee026 6px,
+    #8ee026 10px
+  );
+}
+
+.striped-amber-fill {
+  background-color: #f59e0b;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #f59e0b 0px,
+    #f59e0b 6px,
+    #d97706 6px,
+    #d97706 10px
+  );
+}
+
+.striped-red-fill {
+  background-color: #ef4444;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #ef4444 0px,
+    #ef4444 6px,
+    #dc2626 6px,
+    #dc2626 10px
+  );
+}
+
+.striped-track-bg {
+  background-color: #ecf4d0;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #ecf4d0 0px,
+    #ecf4d0 5px,
+    #e2ecc0 5px,
+    #e2ecc0 9px
+  );
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom scrollbars for JSON drawers and chat */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #cfd5d1;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #9aa39d;
+}
